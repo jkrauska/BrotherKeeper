@@ -1,0 +1,92 @@
+# labelme
+
+Print text labels on a Brother **PT-P710BT** (P-touch Cube Plus) over USB from the
+command line, Python, or any MCP-capable agent. It doesn't need Brother's app or driver.
+
+- Detects the loaded tape (width, type, colors) from the printer itself.
+- Sizes the text to fill the tape height, and cuts the label to fit the text. You can also give a fixed length.
+- Supports multiple lines (`\n`), several copies, alignment, and any TrueType font.
+
+Probably also works on the PT-P700 / PT-P750W / PT-E550W (same raster protocol), but those are untested.
+
+## Install
+
+```bash
+brew install libusb
+uv sync
+```
+
+## Make shortcuts
+
+```bash
+make label "Hello World"           # print (or TEXT="..."; extra flags via FLAGS="-n 3")
+make label-set A1 A2 A3            # several labels in ONE job (one lead-in, not three)
+make label-set "Shelf A, Shelf B"  # multi-word labels: separate with commas
+make preview "Hello World"         # write preview.png, don't print
+make status                        # loaded tape
+make run-mcp                       # MCP server on stdio
+make run-keepalive                 # keep the printer awake (foreground)
+make install-keepalive             # ...or as a launchd agent (uninstall-keepalive to remove)
+```
+
+## Command line
+
+```bash
+uv run label "Hello World"                 # fit the text
+uv run label "Garage\nScrews M4"           # two lines
+uv run label "Bin 7" --length 40 -n 3      # three 40 mm labels
+uv run label --status                      # what tape is loaded?
+uv run label "Test" --dry-run --preview out.png
+echo "from stdin" | uv run label -
+```
+
+## MCP server (for agents)
+
+`labelme-mcp` is a stdio MCP server that provides these tools:
+
+| tool | what it does |
+|---|---|
+| `printer_status` | loaded tape, printable height, errors |
+| `preview_label` | lay out text for the current tape and return a PNG preview, without printing |
+| `print_label` | print it (`text`, `copies`, `length_mm`, `font_size`, `font`, `align`) |
+| `print_label_set` | print several labels in one job (less tape waste); `texts`, `cut`, `chain`, `uniform`, `dry_run` |
+
+This repo has a `.mcp.json`, so Claude Code picks it up automatically when it runs in this folder.
+To use it from anywhere, add it to Claude Code at user scope:
+
+```bash
+claude mcp add --scope user labelme -- uv --directory /path/to/labelme run labelme-mcp
+```
+
+## Keeping the printer awake
+
+The PT-P710BT switches itself **completely off** after it's idle for a while (1 hour on USB power, 10 minutes on battery).
+Once it's off, you can't wake it over USB or Bluetooth.
+`label --keepalive` sends a status request, and that should restart the idle timer.
+`contrib/com.labelme.keepalive.plist` runs it every 20 minutes:
+
+```bash
+make install-keepalive     # installs the launchd agent pointing at this checkout
+make uninstall-keepalive   # removes it
+```
+
+## Notes
+
+- **Tape waste:** the cutter sits roughly 25 mm past the print head. Each job starts
+  where the last cut was, so that ~25 mm has already gone past the head and comes
+  out blank. Two ways to reduce it:
+  - Print several labels in one job (`label a b c`, `make label-set`, MCP `print_label_set`).
+    You pay the ~25 mm once per job instead of once per label.
+  - `--chain`: the printer doesn't feed out the last label, so the next job carries
+    on right after it with no blank lead-in. The catch is that the last label stays
+    inside the printer until you print again.
+- **Minimum length and margins:** the printer won't cut a label shorter than about 25 mm.
+  It pads short labels at the end, and it adds its own blank margins (about 2.6 mm at the
+  front and 1.7 mm at the back). The layout accounts for all of this, so text is centered
+  on the actual cut label. These values were measured on one PT-P710BT. If yours differ,
+  set `LABELME_LEAD_MM`, `LABELME_TRAIL_MM` or `LABELME_MIN_LENGTH_MM`.
+- Protocol: Brother "Raster Command Reference" for PT-E550W/P750W/P710BT.
+
+## License
+
+MIT

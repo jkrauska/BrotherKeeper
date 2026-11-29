@@ -1,0 +1,21 @@
+[project]
+name = "labelme"
+version = "0.1.0"
+description = "Print text labels on a Brother PT-P710BT (P-touch Cube Plus) over USB, from the command line or an MCP server."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+dependencies = [
+    "pyusb>=1.2",
+    "pillow>=10",
+    "mcp>=2.3",
+]
+
+[project.scripts]
+label = "labelme.cli:main"
+labelme-mcp = "labelme.mcp_server:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
