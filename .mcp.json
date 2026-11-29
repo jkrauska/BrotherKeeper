@@ -1,8 +1,8 @@
 {
   "mcpServers": {
-    "labelme": {
+    "brotherkeeper": {
       "command": "uv",
-      "args": ["run", "labelme-mcp"]
+      "args": ["run", "brotherkeeper-mcp"]
     }
   }
 }

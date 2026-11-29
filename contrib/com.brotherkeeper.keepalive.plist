@@ -3,10 +3,10 @@
 <plist version="1.0">
 <dict>
   <key>Label</key>
-  <string>com.labelme.keepalive</string>
+  <string>com.brotherkeeper.keepalive</string>
   <key>ProgramArguments</key>
   <array>
-    <string>__LABELME_DIR__/.venv/bin/label</string>
+    <string>__BROTHERKEEPER_DIR__/.venv/bin/label</string>
     <string>--keepalive</string>
   </array>
   <!-- The PT-P710BT powers off after 1 hour idle on USB power; poke it every 20 minutes. -->
@@ -15,8 +15,8 @@
   <key>RunAtLoad</key>
   <true/>
   <key>StandardOutPath</key>
-  <string>/tmp/labelme-keepalive.log</string>
+  <string>/tmp/brotherkeeper-keepalive.log</string>
   <key>StandardErrorPath</key>
-  <string>/tmp/labelme-keepalive.log</string>
+  <string>/tmp/brotherkeeper-keepalive.log</string>
 </dict>
 </plist>

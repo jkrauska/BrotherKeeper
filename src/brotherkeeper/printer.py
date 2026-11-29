@@ -1,8 +1,8 @@
 """USB driver for Brother P-touch printers that speak the PT raster protocol.
 
-Written for the PT-P710BT (P-touch Cube Plus). Based on Brother's
+Tested on the PT-P710BT (P-touch Cube Plus) and PT-2730. Based on Brother's
 "Software Developer's Manual - Raster Command Reference" for the
-PT-E550W / PT-P750W / PT-P710BT family.
+PT-E550W / PT-P750W / PT-P710BT family, plus ptouch-print's notes on older models.
 """
 
 from __future__ import annotations
@@ -17,11 +17,44 @@ import usb.util
 from PIL import Image
 
 BROTHER_VENDOR_ID = 0x04F9
-KNOWN_PRODUCTS = {
-    0x20AF: "PT-P710BT",
-    0x2062: "PT-P750W",
-    0x2060: "PT-E550W",
-    0x2061: "PT-P700",
+
+
+@dataclass(frozen=True)
+class Model:
+    """Per-model quirks.
+
+    lead_mm / trail_mm: blank tape the printer adds before / after each
+    label's image; min_length_mm: shortest label it will cut (it pads the
+    end of shorter ones). Measured on a PT-P710BT with ESC i d = 14 dots;
+    other models start from the same values until calibrated.
+    """
+
+    name: str
+    packbits: bool = True  # supports TIFF/PackBits compressed raster lines
+    # Older models (PT-2730) only take the basic command set: ESC i R 1 to
+    # enter raster mode, no print-info / cut-mode / margin commands. Cutting
+    # then follows the printer's own settings.
+    legacy: bool = False
+    lead_mm: float = 2.6
+    trail_mm: float = 1.7
+    min_length_mm: float = 25.0
+
+    def margins(self) -> tuple[float, float, float]:
+        """(lead, trail, min length) in mm, with env var overrides."""
+        env = os.environ.get
+        return (
+            float(env("BROTHERKEEPER_LEAD_MM", self.lead_mm)),
+            float(env("BROTHERKEEPER_TRAIL_MM", self.trail_mm)),
+            float(env("BROTHERKEEPER_MIN_LENGTH_MM", self.min_length_mm)),
+        )
+
+
+MODELS = {
+    0x20AF: Model("PT-P710BT"),
+    0x2062: Model("PT-P750W"),
+    0x2060: Model("PT-E550W"),
+    0x2061: Model("PT-P700"),
+    0x2041: Model("PT-2730", packbits=False, legacy=True),
 }
 
 # Print head: 128 pins at 180 dpi. Each tape width only uses the middle pins.
@@ -37,14 +70,7 @@ TAPE_GEOMETRY = {
     24: (128, 0),
 }
 
-# Measured on a PT-P710BT (6 mm tape, ESC i d = 14 dots): the printer adds
-# blank tape before and after each label's image, and won't cut a label
-# shorter than ~25 mm (it pads the end instead). Override with env vars
-# LABELME_LEAD_MM / LABELME_TRAIL_MM / LABELME_MIN_LENGTH_MM if yours differs.
-MARGIN_DOTS = 14
-LEAD_MM = float(os.environ.get("LABELME_LEAD_MM", 2.6))
-TRAIL_MM = float(os.environ.get("LABELME_TRAIL_MM", 1.7))
-MIN_LENGTH_MM = float(os.environ.get("LABELME_MIN_LENGTH_MM", 25.0))
+MARGIN_DOTS = 14  # ESC i d feed margin (2 mm)
 
 MEDIA_TYPES = {
     0x00: "no media",
@@ -148,6 +174,8 @@ class Status:
     @property
     def tape_label(self) -> str:
         width = "3.5" if self.media_width_mm == 4 else str(self.media_width_mm)
+        if self.raw[24] == 0 and self.raw[25] == 0:  # older models don't report colors
+            return f"{width} mm {self.media_type}"
         return f"{width} mm {self.media_type}, {self.text_color} on {self.tape_color}"
 
     @property
@@ -185,6 +213,13 @@ def _backend():
         if path and os.path.exists(path):
             return usb.backend.libusb1.get_backend(find_library=lambda _: path)
     return usb.backend.libusb1.get_backend()
+
+
+def _serial(dev) -> str:
+    try:
+        return usb.util.get_string(dev, dev.iSerialNumber) or "?"
+    except (usb.core.USBError, ValueError):
+        return "?"
 
 
 def _packbits(line: bytes) -> bytes:
@@ -229,26 +264,78 @@ class Printer:
     ep_in: object = field(repr=False)
 
     @property
-    def model(self) -> str:
-        return KNOWN_PRODUCTS.get(self.dev.idProduct, f"0x{self.dev.idProduct:04x}")
+    def model(self) -> Model:
+        return MODELS.get(self.dev.idProduct, Model(f"Brother 0x{self.dev.idProduct:04x}"))
+
+    @property
+    def serial(self) -> str:
+        return _serial(self.dev)
+
+    @property
+    def name(self) -> str:
+        return f"{self.model.name} ({self.serial})"
 
     # --- connection -----------------------------------------------------
-    @classmethod
-    def open(cls) -> "Printer":
+    @staticmethod
+    def find_all() -> list[usb.core.Device]:
         backend = _backend()
         if backend is None:
             raise PrinterError("libusb not found (try: brew install libusb)")
-        dev = usb.core.find(idVendor=BROTHER_VENDOR_ID, backend=backend)
-        if dev is None:
+        devs = list(usb.core.find(find_all=True, idVendor=BROTHER_VENDOR_ID, backend=backend))
+        # Only printer-class (7) interfaces; skips Brother scanners etc.
+        return [d for d in devs if any(i.bInterfaceClass == 7 for i in d.get_active_configuration())]
+
+    @classmethod
+    def open(cls, selector: str | None = None) -> "Printer":
+        """Open a printer. With several attached, `selector` (or env var
+        BROTHERKEEPER_PRINTER) picks one by model name ("p710bt", "2730"),
+        serial number, or loaded tape width ("24mm")."""
+        selector = selector or os.environ.get("BROTHERKEEPER_PRINTER") or None
+        devs = cls.find_all()
+        if not devs:
             raise PrinterNotFound(
-                "printer not found on USB - is it plugged in and switched on? "
-                "(it powers itself off when idle; press the power button)"
+                "no printer found on USB - is it plugged in and switched on? "
+                "(the PT-P710BT powers itself off when idle; press the power button)"
             )
+        if selector:
+            devs = cls._select(devs, selector)
+        if len(devs) > 1:
+            names = ", ".join(f"{MODELS.get(d.idProduct, Model(hex(d.idProduct))).name} ({_serial(d)})" for d in devs)
+            raise PrinterError(
+                f"{len(devs)} printers attached ({names}); choose one with --printer "
+                "(model, serial or tape width like 24mm) or BROTHERKEEPER_PRINTER"
+            )
+        return cls._connect(devs[0])
+
+    @classmethod
+    def _select(cls, devs: list, selector: str) -> list:
+        sel = selector.strip().lower()
+        norm = lambda x: x.lower().replace("pt-", "").replace("-", "").replace(" ", "")
+        if sel.endswith("mm") and sel[:-2].replace(".", "").isdigit():
+            want = round(float(sel[:-2]))
+            want = 4 if want == 3 else want  # 3.5 mm tape reports as 4
+            hits = []
+            for d in devs:
+                with cls._connect(d) as p:
+                    if p.status().media_width_mm == want:
+                        hits.append(d)
+        else:
+            hits = [d for d in devs if _serial(d).lower() == sel]
+            hits = hits or [
+                d for d in devs
+                if norm(sel) in norm(MODELS.get(d.idProduct, Model(hex(d.idProduct))).name)
+            ]
+        if not hits:
+            raise PrinterNotFound(f"no attached printer matches {selector!r}")
+        return hits
+
+    @classmethod
+    def _connect(cls, dev) -> "Printer":
         try:
             dev.set_configuration()
         except usb.core.USBError:
             pass  # already configured
-        intf = dev.get_active_configuration()[(0, 0)]
+        intf = next(i for i in dev.get_active_configuration() if i.bInterfaceClass == 7)
         try:
             if dev.is_kernel_driver_active(intf.bInterfaceNumber):
                 dev.detach_kernel_driver(intf.bInterfaceNumber)
@@ -335,19 +422,31 @@ class Printer:
                 raise PrinterError(
                     f"image is {img.height} px tall but tape needs {printable} px"
                 )
-        job = bytearray(ESC + b"ia\x01")  # switch to raster mode
+        legacy = self.model.legacy
+        job = bytearray(ESC + (b"iR\x01" if legacy else b"ia\x01"))  # raster mode
         for n, img in enumerate(images):
             lines = image_to_raster_lines(img, left)
             page = 0 if n == 0 else (2 if n == len(images) - 1 else 1)
-            job += (
-                ESC + b"iz"
-                + bytes([0x86, status.media_type_code, status.media_width_mm, 0])
-                + len(lines).to_bytes(4, "little")
-                + bytes([page, 0])
-            )
-            job += ESC + b"iM" + bytes([0x40 if auto_cut else 0x00])
-            job += ESC + b"iK" + bytes([0x00 if chain else 0x08])  # 0x08 = feed + cut after last
-            job += ESC + b"id" + margin_dots.to_bytes(2, "little")
+            if not legacy:
+                job += self._page_setup(status, len(lines), page, margin_dots, auto_cut, chain)
+            self._raster(job, lines)
+            job += b"\x1a" if n == len(images) - 1 else b"\x0c"
+        return self._send_and_wait(bytes(job), len(images), timeout)
+
+    @staticmethod
+    def _page_setup(status, n_lines, page, margin_dots, auto_cut, chain) -> bytes:
+        return (
+            ESC + b"iz"
+            + bytes([0x86, status.media_type_code, status.media_width_mm, 0])
+            + n_lines.to_bytes(4, "little")
+            + bytes([page, 0])
+            + ESC + b"iM" + bytes([0x40 if auto_cut else 0x00])
+            + ESC + b"iK" + bytes([0x00 if chain else 0x08])  # 0x08 = feed + cut after last
+            + ESC + b"id" + margin_dots.to_bytes(2, "little")
+        )
+
+    def _raster(self, job: bytearray, lines: list[bytes]) -> None:
+        if self.model.packbits:
             job += b"M\x02"  # TIFF (PackBits) compression
             for line in lines:
                 if not any(line):
@@ -355,22 +454,28 @@ class Printer:
                 else:
                     packed = _packbits(line)
                     job += b"G" + len(packed).to_bytes(2, "little") + packed
-            job += b"\x1a" if n == len(images) - 1 else b"\x0c"
+        else:  # older models: plain 16-byte raster lines
+            for line in lines:
+                job += b"G" + len(line).to_bytes(2, "little") + line
 
+    def _send_and_wait(self, job: bytes, n_labels: int, timeout: float) -> Status | None:
         self.reset()
-        self.write(bytes(job))
+        self.write(job)
 
         # The printer reports "phase change" (byte 19: 1 = printing,
         # 0 = idle/receiving) and "printing completed", but not one completion
         # per label. So: wait until it has completed something and then stayed
         # idle for a few seconds, and only then let go of the connection.
-        debug = os.environ.get("LABELME_DEBUG")
-        deadline = time.monotonic() + timeout + 5 * len(images)
+        debug = os.environ.get("BROTHERKEEPER_DEBUG")
+        start = time.monotonic()
+        deadline = start + timeout + 5 * n_labels
         completed, idle_since, last = 0, None, None
         while True:
             now = time.monotonic()
             if completed and idle_since and now - idle_since >= 3.0:
                 return last
+            if last is None and now - start > 15:
+                return None  # model that doesn't report progress (e.g. PT-2730)
             if now > deadline:
                 raise PrinterError("timed out waiting for the printer to finish")
             try:

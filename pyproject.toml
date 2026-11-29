@@ -1,7 +1,7 @@
 [project]
-name = "labelme"
+name = "brotherkeeper"
 version = "0.1.0"
-description = "Print text labels on a Brother PT-P710BT (P-touch Cube Plus) over USB, from the command line or an MCP server."
+description = "Print text labels on Brother P-touch printers (PT-P710BT, PT-2730, ...) over USB, from the command line or an MCP server."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -13,8 +13,8 @@ dependencies = [
 ]
 
 [project.scripts]
-label = "labelme.cli:main"
-labelme-mcp = "labelme.mcp_server:main"
+label = "brotherkeeper.cli:main"
+brotherkeeper-mcp = "brotherkeeper.mcp_server:main"
 
 [build-system]
 requires = ["hatchling"]

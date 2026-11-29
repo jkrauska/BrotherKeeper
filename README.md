@@ -1,7 +1,10 @@
-# labelme
+# BrotherKeeper
 
-Print text labels on a Brother **PT-P710BT** (P-touch Cube Plus) over USB from the
-command line, Python, or any MCP-capable agent. It doesn't need Brother's app or driver.
+Print text labels on Brother P-touch printers over USB from the command line, Python,
+or any MCP-capable agent. It doesn't need Brother's app or driver.
+
+Tested on the **PT-P710BT** (P-touch Cube Plus) and the **PT-2730**. Several printers can be
+attached at once.
 
 - Detects the loaded tape (width, type, colors) from the printer itself.
 - Sizes the text to fill the tape height, and cuts the label to fit the text. You can also give a fixed length.
@@ -23,7 +26,8 @@ make label "Hello World"           # print (or TEXT="..."; extra flags via FLAGS
 make label-set A1 A2 A3            # several labels in ONE job (one lead-in, not three)
 make label-set "Shelf A, Shelf B"  # multi-word labels: separate with commas
 make preview "Hello World"         # write preview.png, don't print
-make status                        # loaded tape
+make status                        # attached printers and their tapes
+make label "Hi" PRINTER=24mm       # pick a printer (model, serial or tape width)
 make run-mcp                       # MCP server on stdio
 make run-keepalive                 # keep the printer awake (foreground)
 make install-keepalive             # ...or as a launchd agent (uninstall-keepalive to remove)
@@ -35,18 +39,21 @@ make install-keepalive             # ...or as a launchd agent (uninstall-keepali
 uv run label "Hello World"                 # fit the text
 uv run label "Garage\nScrews M4"           # two lines
 uv run label "Bin 7" --length 40 -n 3      # three 40 mm labels
-uv run label --status                      # what tape is loaded?
+uv run label --list                        # attached printers and their tapes
+uv run label "Hi" -P 2730                  # pick a printer: model, serial or tape width
+uv run label "Hi" -P 24mm                  # ...e.g. whichever has 24 mm tape loaded
 uv run label "Test" --dry-run --preview out.png
 echo "from stdin" | uv run label -
 ```
 
 ## MCP server (for agents)
 
-`labelme-mcp` is a stdio MCP server that provides these tools:
+`brotherkeeper-mcp` is a stdio MCP server that provides these tools:
 
 | tool | what it does |
 |---|---|
-| `printer_status` | loaded tape, printable height, errors |
+| `list_printers` | every attached printer with its loaded tape and errors |
+| `printer_status` | one printer's loaded tape, printable height, errors |
 | `preview_label` | lay out text for the current tape and return a PNG preview, without printing |
 | `print_label` | print it (`text`, `copies`, `length_mm`, `font_size`, `font`, `align`) |
 | `print_label_set` | print several labels in one job (less tape waste); `texts`, `cut`, `chain`, `uniform`, `dry_run` |
@@ -55,15 +62,22 @@ This repo has a `.mcp.json`, so Claude Code picks it up automatically when it ru
 To use it from anywhere, add it to Claude Code at user scope:
 
 ```bash
-claude mcp add --scope user labelme -- uv --directory /path/to/labelme run labelme-mcp
+claude mcp add --scope user brotherkeeper -- uv --directory /path/to/BrotherKeeper run brotherkeeper-mcp
 ```
+
+## Several printers
+
+With more than one printer attached, choose one with `-P`/`--printer` (CLI), `PRINTER=`
+(make), the `printer` argument (MCP), or set `BROTHERKEEPER_PRINTER` as a default. You can
+choose by model name (`p710bt`, `2730`), by serial number, or by loaded tape width (`9mm`, `24mm`).
+If you don't choose and more than one printer is attached, the tool lists them and asks you to pick.
 
 ## Keeping the printer awake
 
 The PT-P710BT switches itself **completely off** after it's idle for a while (1 hour on USB power, 10 minutes on battery).
 Once it's off, you can't wake it over USB or Bluetooth.
-`label --keepalive` sends a status request, and that should restart the idle timer.
-`contrib/com.labelme.keepalive.plist` runs it every 20 minutes:
+`label --keepalive` sends a status request to every attached printer, and that should restart the idle timer.
+`contrib/com.brotherkeeper.keepalive.plist` runs it every 20 minutes:
 
 ```bash
 make install-keepalive     # installs the launchd agent pointing at this checkout
@@ -84,8 +98,13 @@ make uninstall-keepalive   # removes it
   It pads short labels at the end, and it adds its own blank margins (about 2.6 mm at the
   front and 1.7 mm at the back). The layout accounts for all of this, so text is centered
   on the actual cut label. These values were measured on one PT-P710BT. If yours differ,
-  set `LABELME_LEAD_MM`, `LABELME_TRAIL_MM` or `LABELME_MIN_LENGTH_MM`.
-- Protocol: Brother "Raster Command Reference" for PT-E550W/P750W/P710BT.
+  set `BROTHERKEEPER_LEAD_MM`, `BROTHERKEEPER_TRAIL_MM` or `BROTHERKEEPER_MIN_LENGTH_MM`.
+- **PT-2730:** it uses an older command set: `ESC i R 1` for raster mode, uncompressed lines,
+  and no print-info, cut or margin commands, so its cutting follows the printer's own
+  settings. It also doesn't report tape colors. Its margins haven't been measured yet, so it
+  uses the PT-P710BT's values for now.
+- Protocol: Brother "Raster Command Reference" for PT-E550W/P750W/P710BT, and
+  [ptouch-print](https://git.familie-radermacher.ch/linux/ptouch-print.git) for the older models.
 
 ## License
 

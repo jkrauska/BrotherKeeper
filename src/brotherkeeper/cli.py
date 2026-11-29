@@ -14,7 +14,7 @@ from .render import preview
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         prog="label",
-        description="Print a text label on a Brother PT-P710BT. Tape size is detected "
+        description="Print text labels on Brother P-touch printers over USB. Tape size is detected "
         "automatically; text is sized to fill the tape and the label is cut to fit.",
     )
     ap.add_argument("text", nargs="*",
@@ -33,6 +33,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--uniform", action="store_true", help="use the same font size for every label in the set")
     ap.add_argument("--preview", metavar="PNG", help="save a preview image")
     ap.add_argument("--dry-run", action="store_true", help="detect tape and lay out, but don't print")
+    ap.add_argument("-P", "--printer", metavar="WHICH",
+                    help="with several printers attached: model (p710bt, 2730), serial, or tape width (24mm). "
+                    "Default: $BROTHERKEEPER_PRINTER")
+    ap.add_argument("--list", action="store_true", help="list attached printers and their tapes")
     ap.add_argument("--status", action="store_true", help="show printer/tape status and exit")
     ap.add_argument("--keepalive", action="store_true",
                     help="poke the printer so its auto power-off timer restarts (for launchd)")
@@ -40,14 +44,32 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
 
     try:
+        if args.list:
+            printers = api.list_printers()
+            if args.json:
+                print(json.dumps(printers))
+            for i in [] if args.json else printers:
+                if "error" in i:
+                    print(f"{i['printer']}: {i['error']}")
+                else:
+                    state = ", ".join(i["errors"]) or "ready"
+                    print(f"{i['model']:<10} serial {i['serial']:<14} {i['tape']:<34} {state}")
+            return 0
+
+        if args.keepalive and not args.printer:
+            # keep every attached printer awake
+            for i in api.list_printers():
+                print(f"{i['printer']}: {'awake, ' + i['tape'] if 'tape' in i else i['error']}")
+            return 0
+
         if args.status or args.keepalive:
-            info = api.get_status()
+            info = api.get_status(args.printer)
             if args.keepalive and not args.json:
                 print(f"printer awake: {info['tape']}")
             elif args.json:
                 print(json.dumps(info))
             else:
-                print(f"{info['model']}: {info['tape']}")
+                print(f"{info['printer']}: {info['tape']}")
                 print(f"printable height: {info['printable_height_px']} px ({info['printable_height_mm']} mm)")
                 print("errors: " + (", ".join(info["errors"]) or "none"))
             return 0
@@ -69,6 +91,7 @@ def main(argv: list[str] | None = None) -> int:
             chain=args.chain,
             uniform=args.uniform,
             dry_run=args.dry_run,
+            printer=args.printer,
             font=args.font,
             font_size=args.size,
             length_mm=args.length,
@@ -83,7 +106,7 @@ def main(argv: list[str] | None = None) -> int:
             verb = "Printed" if summary["printed"] else "Would print"
             n = summary["total_labels"]
             print(f"{verb} {n} label{'s' if n != 1 else ''} ({summary['total_length_mm']} mm) "
-                  f"on {summary['tape']} in one job")
+                  f"on {summary['printer']}, {summary['tape']}, in one job")
             for lab in summary["labels"]:
                 text = lab["text"].replace("\n", " / ")
                 print(f"  {lab['length_mm']:>6} mm  {lab['font_size_px']:>3} px  {text}")
