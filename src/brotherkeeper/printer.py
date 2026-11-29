@@ -304,8 +304,9 @@ class Printer:
         if len(devs) > 1:
             names = ", ".join(f"{MODELS.get(d.idProduct, Model(hex(d.idProduct))).name} ({_serial(d)})" for d in devs)
             raise PrinterError(
-                f"{len(devs)} printers attached ({names}); choose one with --printer "
-                "(model, serial or tape width like 24mm) or BROTHERKEEPER_PRINTER"
+                f"{len(devs)} printers attached ({names}). Choose one by model, serial "
+                "or tape width: label -P 9mm ... | make label \"...\" PRINTER=9mm | "
+                "or set a default with BROTHERKEEPER_PRINTER=9mm"
             )
         return cls._connect(devs[0])
 
