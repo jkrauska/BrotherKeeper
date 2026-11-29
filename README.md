@@ -1,12 +1,15 @@
 # BrotherKeeper
 
-Print text labels on Brother P-touch printers over USB from the command line, Python,
+Print text labels on Brother label printers over USB from the command line, Python,
 or any MCP-capable agent. It doesn't need Brother's app or driver.
 
-Tested on the **PT-P710BT** (P-touch Cube Plus) and the **PT-2730**. Several printers can be
-attached at once.
+Tested on the **PT-P710BT** (P-touch Cube Plus) and **PT-2730** tape printers, and the
+**QL-570** paper-label printer (DK rolls, continuous or die-cut). Several printers can be
+attached at once. To add another model, see [docs/ADDING_A_PRINTER.md](docs/ADDING_A_PRINTER.md).
 
-- Detects the loaded tape (width, type, colors) from the printer itself.
+- Detects the loaded tape or label roll (width, type, colors, die-cut size) from the printer itself.
+- On die-cut labels the size is fixed, so text is rotated whenever that gives bigger text
+  (e.g. along the 62 mm side of a 62×29 mm label).
 - Sizes the text to fill the tape height, and cuts the label to fit the text. You can also give a fixed length.
 - Supports multiple lines (`\n`), several copies, alignment, and any TrueType font.
 
@@ -28,6 +31,7 @@ make label-set "Shelf A, Shelf B"  # multi-word labels: separate with commas
 make preview "Hello World"         # write preview.png, don't print
 make status                        # attached printers and their tapes
 make label "Hi" PRINTER=24mm       # pick a printer (model, serial or tape width)
+make calibrate PRINTER=ql          # calibration rulers/target (for adding printers)
 make run-mcp                       # MCP server on stdio
 make run-keepalive                 # keep the printer awake (foreground)
 make install-keepalive             # ...or as a launchd agent (uninstall-keepalive to remove)
@@ -100,6 +104,9 @@ make uninstall-keepalive   # removes it
   on the actual cut label. These values were measured on one PT-P710BT (the PT-2730's are
   below). If yours differ,
   set `BROTHERKEEPER_LEAD_MM`, `BROTHERKEEPER_TRAIL_MM` or `BROTHERKEEPER_MIN_LENGTH_MM`.
+- **QL-570:** 300 dpi, a 720-dot head, and DK roll sizes taken from brother_ql's label table.
+  If its status shows no media, reseat the roll. Margins on continuous rolls aren't measured
+  yet (about 3 mm is assumed).
 - **PT-2730:** it uses an older command set: `ESC i R 1` for raster mode, uncompressed lines,
   and only the auto-cut (`ESC i M`) and margin (`ESC i d`) settings. Without auto-cut it
   wouldn't cut between labels. It ignores `--chain` and doesn't report tape colors. Its

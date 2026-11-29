@@ -1,7 +1,7 @@
 [project]
 name = "brotherkeeper"
 version = "0.1.0"
-description = "Print text labels on Brother P-touch printers (PT-P710BT, PT-2730, ...) over USB, from the command line or an MCP server."
+description = "Print text labels on Brother label printers (PT-P710BT, PT-2730, QL-570, ...) over USB, from the command line or an MCP server."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]

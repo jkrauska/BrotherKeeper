@@ -37,6 +37,8 @@ def main(argv: list[str] | None = None) -> int:
                     help="with several printers attached: model (p710bt, 2730), serial, or tape width (24mm). "
                     "Default: $BROTHERKEEPER_PRINTER")
     ap.add_argument("--list", action="store_true", help="list attached printers and their tapes")
+    ap.add_argument("--calibrate", action="store_true",
+                    help="print calibration rulers / target for measuring a printer (docs/ADDING_A_PRINTER.md)")
     ap.add_argument("--status", action="store_true", help="show printer/tape status and exit")
     ap.add_argument("--keepalive", action="store_true",
                     help="poke the printer so its auto power-off timer restarts (for launchd)")
@@ -54,6 +56,11 @@ def main(argv: list[str] | None = None) -> int:
                 else:
                     state = ", ".join(i["errors"]) or "ready"
                     print(f"{i['model']:<10} serial {i['serial']:<14} {i['tape']:<34} {state}")
+            return 0
+
+        if args.calibrate:
+            from .calibrate import print_calibration
+            print(print_calibration(args.printer))
             return 0
 
         if args.keepalive and not args.printer:

@@ -8,7 +8,6 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
-from .printer import DPI
 
 FONT_DIRS = [
     Path("/System/Library/Fonts/Supplemental"),
@@ -20,12 +19,12 @@ FONT_DIRS = [
 DEFAULT_FONTS = ["Arial Bold.ttf", "Helvetica.ttc", "DejaVuSans-Bold.ttf"]
 
 
-def mm_to_px(mm: float) -> int:
-    return round(mm / 25.4 * DPI)
+def mm_to_px(mm: float, dpi: int = 180) -> int:
+    return round(mm / 25.4 * dpi)
 
 
-def px_to_mm(px: int) -> float:
-    return round(px / DPI * 25.4, 1)
+def px_to_mm(px: int, dpi: int = 180) -> float:
+    return round(px / dpi * 25.4, 1)
 
 
 def find_font(name: str | None) -> str:
@@ -100,6 +99,8 @@ def render_text(
     lead_mm: float = 0.0,
     trail_mm: float = 0.0,
     min_length_mm: float = 0.0,
+    dpi: int = 180,
+    length_px: int | None = None,
 ) -> Layout:
     """Lay out `text` (newlines = multiple lines) to fill `height_px`.
 
@@ -110,17 +111,24 @@ def render_text(
       image; min_length_mm: shortest label the printer will cut. All lengths and
       padding here refer to the finished label, so text is centred on the real
       cut piece rather than on the image.
+    - length_px: exact image length (die-cut labels); overrides length_mm.
     """
     lines = text.replace("\\n", "\n").split("\n")
     if not any(line.strip() for line in lines):
         raise ValueError("nothing to print")
     font_path = find_font(font)
-    lead, trail = mm_to_px(lead_mm), mm_to_px(trail_mm)
-    min_total = mm_to_px(min_length_mm)
+    to_px = lambda mm: mm_to_px(mm, dpi)
+    lead, trail = to_px(lead_mm), to_px(trail_mm)
+    min_total = to_px(min_length_mm)
+    if length_px:  # die-cut: the image is the whole printable label
+        lead = trail = min_total = 0
     # The printer's margins are blank space we can't print into, so padding
     # is at least that big on both sides (keeps centred text centred).
-    pad = max(mm_to_px(padding_mm), lead, trail)
-    fixed_total = max(mm_to_px(length_mm), min_total) if length_mm else None
+    pad = max(to_px(padding_mm), lead, trail)
+    if length_px:
+        fixed_total = length_px
+    else:
+        fixed_total = max(to_px(length_mm), min_total) if length_mm else None
     max_width = fixed_total - 2 * pad if fixed_total else None
     if max_width is not None and max_width <= 0:
         raise ValueError("length too short for padding")
@@ -129,7 +137,7 @@ def render_text(
         ok, f, lh, gap, width = _fits(font_path, font_size, lines, height_px, max_width, gap_ratio)
         if not ok:
             raise ValueError(
-                f"font size {font_size} doesn't fit {px_to_mm(height_px)} mm tape"
+                f"font size {font_size} doesn't fit {px_to_mm(height_px, dpi)} mm tape"
                 + (f" / {length_mm} mm length" if length_mm else "")
             )
     else:
@@ -161,7 +169,7 @@ def render_text(
             x = (total - w) / 2
         draw.text((x - lead, y), line, font=f, fill=0)  # label coords -> image coords
         y += lh + gap
-    return Layout(img, font_path, font_size, px_to_mm(total), lines, lead, trail)
+    return Layout(img, font_path, font_size, px_to_mm(total, dpi), lines, lead, trail)
 
 
 def preview(img: Image.Image, scale: int = 4, border: int = 2) -> Image.Image:

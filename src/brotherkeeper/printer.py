@@ -1,8 +1,14 @@
-"""USB driver for Brother P-touch printers that speak the PT raster protocol.
+"""USB driver for Brother label printers that speak Brother's raster protocol.
 
-Tested on the PT-P710BT (P-touch Cube Plus) and PT-2730. Based on Brother's
-"Software Developer's Manual - Raster Command Reference" for the
-PT-E550W / PT-P750W / PT-P710BT family, plus ptouch-print's notes on older models.
+Two families:
+- "pt": P-touch tape printers (180 dpi, 128-dot head). Tested on the
+  PT-P710BT (P-touch Cube Plus) and PT-2730.
+- "ql": QL paper-label printers (300 dpi, 720-dot head, DK rolls). Tested on
+  the QL-570.
+
+Based on Brother's "Software Developer's Manual - Raster Command Reference"
+(PT-E550W/P750W/P710BT and QL series), plus ptouch-print and brother_ql for
+older models. See docs/ADDING_A_PRINTER.md.
 """
 
 from __future__ import annotations
@@ -31,6 +37,10 @@ class Model:
     """
 
     name: str
+    family: str = "pt"  # "pt" (P-touch tape) or "ql" (QL paper labels)
+    dpi: int = 180
+    head_dots: int = 128  # dots across the print head (= bits per raster line)
+    invalidate_bytes: int = 100  # zeros sent to clear a half-received job
     packbits: bool = True  # supports TIFF/PackBits compressed raster lines
     # Older models (PT-2730) take a smaller command set: ESC i R 1 to enter
     # raster mode, plus ESC i M (auto cut) and ESC i d (margin) per label, but
@@ -57,12 +67,15 @@ MODELS = {
     0x2060: Model("PT-E550W"),
     0x2061: Model("PT-P700"),
     0x2041: Model("PT-2730", packbits=False, legacy=True, lead_mm=1.1, trail_mm=2.2, min_length_mm=23.3),
+    # QL: margins only apply to continuous rolls (die-cut labels have a fixed
+    # length). Continuous-roll margins are NOT calibrated yet: ESC i d of 35
+    # dots (~3 mm) is brother_ql's default.
+    0x2028: Model("QL-570", family="ql", dpi=300, head_dots=720, invalidate_bytes=200,
+                  packbits=False, lead_mm=3.0, trail_mm=3.0, min_length_mm=0.0),
 }
 
-# Print head: 128 pins at 180 dpi. Each tape width only uses the middle pins.
-HEAD_PINS = 128
-DPI = 180
-# tape width (mm, as reported by the printer) -> (printable pins, left margin pins)
+# P-touch: 128-dot head at 180 dpi; each tape width uses the middle dots.
+# tape width (mm, as reported by the printer) -> (printable dots, left margin dots)
 TAPE_GEOMETRY = {
     4: (24, 52),  # 3.5 mm
     6: (32, 48),
@@ -72,12 +85,38 @@ TAPE_GEOMETRY = {
     24: (128, 0),
 }
 
-MARGIN_DOTS = 14  # ESC i d feed margin (2 mm)
+MARGIN_DOTS = 14  # ESC i d feed margin for P-touch (2 mm)
+
+# QL DK rolls, from brother_ql's label table (300 dpi).
+# (width mm, length mm; 0 = continuous) ->
+#   (printable dots across, offset dots from the line start, printable length dots, feed margin dots)
+QL_LABELS = {
+    (12, 0): (106, 29, 0, 35),
+    (29, 0): (306, 6, 0, 35),
+    (38, 0): (413, 12, 0, 35),
+    (50, 0): (554, 12, 0, 35),
+    (54, 0): (590, 0, 0, 35),
+    (62, 0): (696, 12, 0, 35),
+    (17, 54): (165, 0, 566, 0),
+    (17, 87): (165, 0, 956, 0),
+    (23, 23): (202, 42, 202, 0),
+    (29, 42): (306, 6, 425, 0),
+    (29, 90): (306, 6, 991, 0),
+    (38, 90): (413, 12, 991, 0),
+    (39, 48): (425, 6, 495, 0),
+    (52, 29): (578, 0, 271, 0),
+    (60, 86): (672, 18, 954, 0),
+    (60, 87): (672, 18, 954, 0),
+    (62, 29): (696, 12, 271, 0),
+    (62, 100): (696, 12, 1109, 0),
+}
 
 MEDIA_TYPES = {
     0x00: "no media",
     0x01: "laminated",
     0x03: "non-laminated",
+    0x0A: "continuous",  # QL
+    0x0B: "die-cut",  # QL
     0x11: "heat-shrink tube 2:1",
     0x17: "heat-shrink tube 3:1",
     0xFF: "incompatible",
@@ -147,6 +186,7 @@ class Status:
     model_code: int
     errors: list[str]
     media_width_mm: int
+    media_length_mm: int
     media_type: str
     media_type_code: int
     tape_color: str
@@ -165,6 +205,7 @@ class Status:
             model_code=data[4],
             errors=errors,
             media_width_mm=data[10],
+            media_length_mm=data[17],
             media_type_code=data[11],
             media_type=MEDIA_TYPES.get(data[11], f"unknown (0x{data[11]:02x})"),
             tape_color=TAPE_COLORS.get(data[24], f"unknown (0x{data[24]:02x})"),
@@ -174,35 +215,43 @@ class Status:
         )
 
     @property
-    def tape_label(self) -> str:
-        width = "3.5" if self.media_width_mm == 4 else str(self.media_width_mm)
-        if self.raw[24] == 0 and self.raw[25] == 0:  # older models don't report colors
-            return f"{width} mm {self.media_type}"
-        return f"{width} mm {self.media_type}, {self.text_color} on {self.tape_color}"
+    def has_colors(self) -> bool:  # older models don't report colors
+        return bool(self.raw[24] or self.raw[25])
 
-    @property
-    def geometry(self) -> tuple[int, int]:
-        """(printable pins, left margin pins) for the loaded tape."""
+
+@dataclass
+class Media:
+    """What's loaded and where it sits on the print head."""
+
+    description: str
+    printable_px: int  # dots across the label/tape we can print on
+    offset_px: int  # first printable dot within the raster line
+    length_px: int | None  # fixed printable length (die-cut labels), else None
+    feed_margin_dots: int  # ESC i d value
+
+
+def media_for(model: Model, status: Status) -> Media:
+    """Work out the loaded media's geometry, or raise if it's unknown."""
+    w, typ = status.media_width_mm, status.media_type_code
+    if model.family == "ql":
+        length = status.media_length_mm if typ == 0x0B else 0
         try:
-            return TAPE_GEOMETRY[self.media_width_mm]
+            printable, offset, length_px, feed = QL_LABELS[(w, length)]
         except KeyError:
             raise PrinterError(
-                f"unsupported or missing tape (width {self.media_width_mm} mm)"
+                f"unknown or missing QL media ({w} x {length} mm, type 0x{typ:02x})"
             ) from None
-
-    def as_dict(self) -> dict:
-        printable = TAPE_GEOMETRY.get(self.media_width_mm, (None,))[0]
-        return {
-            "tape": self.tape_label,
-            "media_width_mm": self.media_width_mm,
-            "media_type": self.media_type,
-            "tape_color": self.tape_color,
-            "text_color": self.text_color,
-            "printable_height_px": printable,
-            "printable_height_mm": round(printable / DPI * 25.4, 1) if printable else None,
-            "errors": self.errors,
-            "ready": not self.errors and printable is not None,
-        }
+        desc = f"{w} x {length} mm die-cut labels" if length else f"{w} mm continuous roll"
+        return Media(desc, printable, offset, length_px or None, feed)
+    try:
+        printable, offset = TAPE_GEOMETRY[w]
+    except KeyError:
+        raise PrinterError(f"unsupported or missing tape (width {w} mm)") from None
+    width = "3.5" if w == 4 else str(w)
+    desc = f"{width} mm {status.media_type}"
+    if status.has_colors:
+        desc += f", {status.text_color} on {status.tape_color}"
+    return Media(desc, printable, offset, None, MARGIN_DOTS)
 
 
 def _backend():
@@ -246,16 +295,17 @@ def _packbits(line: bytes) -> bytes:
     return bytes(out)
 
 
-def image_to_raster_lines(img: Image.Image, left_margin: int) -> list[bytes]:
-    """Turn a label image (width = label length, height = printable pins) into
-    16-byte raster lines, one per column of the image."""
+def image_to_raster_lines(img: Image.Image, offset: int, head_dots: int = 128) -> list[bytes]:
+    """Turn a label image (width = label length along the feed, height =
+    printable dots across) into raster lines of head_dots bits, one per
+    column of the image. Image row 0 lands on dot `offset` (MSB first)."""
     bw = img.convert("L").point(lambda p: 255 if p < 128 else 0, mode="1")  # ink = 1
     # Transpose so each image column becomes a row, then place it on the head.
     col = bw.transpose(Image.Transpose.TRANSPOSE)
-    head = Image.new("1", (HEAD_PINS, col.height), 0)
-    head.paste(col, (left_margin, 0))
+    head = Image.new("1", (head_dots, col.height), 0)
+    head.paste(col, (offset, 0))
     data = head.tobytes()
-    step = HEAD_PINS // 8
+    step = head_dots // 8
     return [data[i : i + step] for i in range(0, len(data), step)]
 
 
@@ -276,6 +326,33 @@ class Printer:
     @property
     def name(self) -> str:
         return f"{self.model.name} ({self.serial})"
+
+    def media(self, status: Status) -> Media:
+        return media_for(self.model, status)
+
+    def describe(self, status: Status) -> dict:
+        """Status as a plain dict for the CLI / MCP."""
+        try:
+            m = self.media(status)
+        except PrinterError as e:
+            m, media_error = None, str(e)
+        else:
+            media_error = None
+        mm = lambda px: round(px / self.model.dpi * 25.4, 1)
+        info = {
+            "tape": m.description if m else f"{status.media_width_mm} mm {status.media_type}",
+            "media_width_mm": status.media_width_mm,
+            "media_type": status.media_type,
+            "printable_height_px": m.printable_px if m else None,
+            "printable_height_mm": mm(m.printable_px) if m else None,
+            "errors": status.errors + ([media_error] if media_error else []),
+            "ready": not status.errors and m is not None,
+        }
+        if m and m.length_px:
+            info["label_length_mm"] = mm(m.length_px)
+        if status.has_colors:
+            info["tape_color"], info["text_color"] = status.tape_color, status.text_color
+        return info
 
     # --- connection -----------------------------------------------------
     @staticmethod
@@ -314,7 +391,7 @@ class Printer:
     def _select(cls, devs: list, selector: str) -> list:
         sel = selector.strip().lower()
         norm = lambda x: x.lower().replace("pt-", "").replace("-", "").replace(" ", "")
-        if sel.endswith("mm") and sel[:-2].replace(".", "").isdigit():
+        if sel.endswith("mm") and sel[:-2].replace(".", "").isdigit():  # e.g. 9mm, 62mm
             want = round(float(sel[:-2]))
             want = 4 if want == 3 else want  # 3.5 mm tape reports as 4
             hits = []
@@ -394,7 +471,8 @@ class Printer:
 
     def reset(self) -> None:
         # "Invalidate" (clear any half-received job) then ESC @ initialize.
-        self.write(b"\x00" * 100 + ESC + b"@")
+        # QL printers use 200 zeros (per brother_ql), P-touch 100.
+        self.write(b"\x00" * self.model.invalidate_bytes + ESC + b"@")
 
     def status(self) -> Status:
         self.reset()
@@ -418,17 +496,28 @@ class Printer:
         auto_cut: cut between labels (otherwise they come out as one strip).
         chain: don't feed + cut after the last label; it stays in the printer
         and comes out at the start of the next job (saves the trailing feed).
-        Images must be `status.geometry[0]` px tall."""
-        printable, left = status.geometry
+        Images must be media.printable_px tall (and media.length_px long for die-cut)."""
+        media = self.media(status)
         for img in images:
-            if img.height != printable:
+            if img.height != media.printable_px:
                 raise PrinterError(
-                    f"image is {img.height} px tall but tape needs {printable} px"
+                    f"image is {img.height} px tall but the media needs {media.printable_px} px"
                 )
+            if media.length_px and img.width != media.length_px:
+                raise PrinterError(
+                    f"image is {img.width} px long but die-cut labels need {media.length_px} px"
+                )
+        if self.model.family == "ql":
+            job = self._ql_job(images, status, media, auto_cut)
+        else:
+            job = self._pt_job(images, status, media, margin_dots, auto_cut, chain)
+        return self._send_and_wait(job, len(images), timeout)
+
+    def _pt_job(self, images, status, media, margin_dots, auto_cut, chain) -> bytes:
         legacy = self.model.legacy
         job = bytearray(ESC + (b"iR\x01" if legacy else b"ia\x01"))  # raster mode
         for n, img in enumerate(images):
-            lines = image_to_raster_lines(img, left)
+            lines = image_to_raster_lines(img, media.offset_px, self.model.head_dots)
             page = 0 if n == 0 else (2 if n == len(images) - 1 else 1)
             if legacy:
                 job += ESC + b"iM" + bytes([0x40 if auto_cut else 0x00])
@@ -437,7 +526,31 @@ class Printer:
                 job += self._page_setup(status, len(lines), page, margin_dots, auto_cut, chain)
             self._raster(job, lines)
             job += b"\x1a" if n == len(images) - 1 else b"\x0c"
-        return self._send_and_wait(bytes(job), len(images), timeout)
+        return bytes(job)
+
+    def _ql_job(self, images, status, media, auto_cut) -> bytes:
+        """QL series (per brother_ql): no mode switch, ESC i z with media
+        type/width/length and high quality, cut every label, 'g' raster lines
+        of 90 bytes, no compression on the QL-570."""
+        job = bytearray()
+        die_cut = status.media_type_code == 0x0B
+        for n, img in enumerate(images):
+            lines = image_to_raster_lines(img, media.offset_px, self.model.head_dots)
+            job += (
+                ESC + b"iz"
+                + bytes([0xCE, status.media_type_code, status.media_width_mm,
+                         status.media_length_mm if die_cut else 0])
+                + len(lines).to_bytes(4, "little")
+                + bytes([0 if n == 0 else 1, 0])
+            )
+            job += ESC + b"iM" + bytes([0x40 if auto_cut else 0x00])
+            job += ESC + b"iA\x01"  # cut every label
+            job += ESC + b"iK\x08"  # cut at end
+            job += ESC + b"id" + media.feed_margin_dots.to_bytes(2, "little")
+            for line in lines:
+                job += b"g\x00" + bytes([len(line)]) + line
+            job += b"\x1a" if n == len(images) - 1 else b"\x0c"
+        return bytes(job)
 
     @staticmethod
     def _page_setup(status, n_lines, page, margin_dots, auto_cut, chain) -> bytes:

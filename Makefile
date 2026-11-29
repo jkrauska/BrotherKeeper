@@ -27,7 +27,7 @@ endif
 
 .DEFAULT_GOAL := help
 
-.PHONY: help install label label-set preview status run-mcp run-keepalive install-keepalive uninstall-keepalive
+.PHONY: help install label label-set preview status calibrate run-mcp run-keepalive install-keepalive uninstall-keepalive
 
 help: ## list targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "} {printf "  \033[36mmake %-20s\033[0m %s\n", $$1, $$2}'
@@ -50,6 +50,9 @@ preview: ## write preview.png without printing: make preview "text"
 
 status: ## list attached printers and their loaded tape
 	uv run label --list
+
+calibrate: ## print calibration rulers/target for a printer: make calibrate PRINTER=...
+	uv run label $(PFLAG) --calibrate
 
 run-mcp: ## run the MCP server (stdio)
 	uv run brotherkeeper-mcp

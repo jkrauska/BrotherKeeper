@@ -41,7 +41,8 @@ def _png(img) -> Image:
 @_friendly
 def list_printers() -> list[dict]:
     """List every attached Brother label printer with its model, serial,
-    loaded tape (width, type, colors), printable height and errors. Use this
+    loaded tape or label roll (width, type, colors, die-cut size), printable
+    height and errors. Use this
     to pick a printer (e.g. by tape width) when several are attached."""
     return api.list_printers()
 
@@ -88,7 +89,7 @@ def print_label(
     align: str = "center",
     printer: str | None = None,
 ) -> list:
-    """Print a text label on the Brother P-touch printer (uses tape).
+    """Print a text label on a Brother label printer (uses tape/labels).
 
     - text: label text; use "\\n" for multiple lines.
     - copies: number of identical labels (each cut separately).

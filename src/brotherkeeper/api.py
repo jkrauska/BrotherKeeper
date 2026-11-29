@@ -4,12 +4,12 @@ from __future__ import annotations
 
 from PIL import Image
 
-from .printer import Model, Printer, Status
+from .printer import Model, Printer, Status, media_for
 from .render import Layout, render_text
 
 
 def _info(p: Printer) -> dict:
-    info = p.status().as_dict()
+    info = p.describe(p.status())
     return {"printer": p.name, "model": p.model.name, "serial": p.serial, **info}
 
 
@@ -31,12 +31,27 @@ def list_printers() -> list[dict]:
 
 
 def layout_for(model: Model, status: Status, text: str, *, cut: bool = True, **opts) -> Layout:
-    printable, _ = status.geometry
+    media = media_for(model, status)
     lead, trail, min_len = model.margins()
-    return render_text(
-        text, printable, lead_mm=lead, trail_mm=trail,
-        min_length_mm=min_len if cut else 0.0, **opts,
+    if media.length_px and opts.get("length_mm"):
+        raise ValueError(f"{media.description} have a fixed length; drop length_mm")
+    layout = render_text(
+        text, media.printable_px, lead_mm=lead, trail_mm=trail,
+        min_length_mm=min_len if cut else 0.0, dpi=model.dpi,
+        length_px=media.length_px, **opts,
     )
+    if media.length_px:
+        # Die-cut labels have a fixed size, so text can also run across the
+        # head (e.g. along the 62 mm side of a 62x29 label). Keep whichever
+        # orientation gives the bigger text.
+        across = render_text(
+            text, media.length_px, dpi=model.dpi, length_px=media.printable_px, **opts
+        )
+        if across.font_size > layout.font_size:
+            across.image = across.image.transpose(Image.Transpose.ROTATE_90)
+            across.length_mm = layout.length_mm
+            layout = across
+    return layout
 
 
 def stack(images: list[Image.Image], gap: int = 6) -> Image.Image:
@@ -83,6 +98,7 @@ def print_labels(
     with Printer.open(printer) as p:
         status = p.status()
         name = p.name
+        p_media = p.media(status).description
         if status.errors:
             raise RuntimeError("printer not ready: " + ", ".join(status.errors))
         layouts = [layout_for(p.model, status, t, cut=cut, **render_opts) for t in texts]
@@ -95,7 +111,7 @@ def print_labels(
     summary = {
         "printed": not dry_run,
         "printer": name,
-        "tape": status.tape_label,
+        "tape": p_media,
         "copies": copies,
         "total_labels": len(images) * copies,
         "cut": cut,
