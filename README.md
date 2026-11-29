@@ -97,12 +97,14 @@ make uninstall-keepalive   # removes it
 - **Minimum length and margins:** the printer won't cut a label shorter than about 25 mm.
   It pads short labels at the end, and it adds its own blank margins (about 2.6 mm at the
   front and 1.7 mm at the back). The layout accounts for all of this, so text is centered
-  on the actual cut label. These values were measured on one PT-P710BT. If yours differ,
+  on the actual cut label. These values were measured on one PT-P710BT (the PT-2730's are
+  below). If yours differ,
   set `BROTHERKEEPER_LEAD_MM`, `BROTHERKEEPER_TRAIL_MM` or `BROTHERKEEPER_MIN_LENGTH_MM`.
 - **PT-2730:** it uses an older command set: `ESC i R 1` for raster mode, uncompressed lines,
-  and no print-info, cut or margin commands, so its cutting follows the printer's own
-  settings. It also doesn't report tape colors. Its margins haven't been measured yet, so it
-  uses the PT-P710BT's values for now.
+  and only the auto-cut (`ESC i M`) and margin (`ESC i d`) settings. Without auto-cut it
+  wouldn't cut between labels. It ignores `--chain` and doesn't report tape colors. Its
+  minimum label length is about 23.3 mm, with margins of about 1.1 mm at the front and
+  2.2 mm at the back.
 - Protocol: Brother "Raster Command Reference" for PT-E550W/P750W/P710BT, and
   [ptouch-print](https://git.familie-radermacher.ch/linux/ptouch-print.git) for the older models.
 

@@ -25,15 +25,17 @@ class Model:
 
     lead_mm / trail_mm: blank tape the printer adds before / after each
     label's image; min_length_mm: shortest label it will cut (it pads the
-    end of shorter ones). Measured on a PT-P710BT with ESC i d = 14 dots;
-    other models start from the same values until calibrated.
+    end of shorter ones). Measured with ruler prints at ESC i d = 14 dots on
+    a PT-P710BT and a PT-2730; other models use the P710BT values until
+    calibrated.
     """
 
     name: str
     packbits: bool = True  # supports TIFF/PackBits compressed raster lines
-    # Older models (PT-2730) only take the basic command set: ESC i R 1 to
-    # enter raster mode, no print-info / cut-mode / margin commands. Cutting
-    # then follows the printer's own settings.
+    # Older models (PT-2730) take a smaller command set: ESC i R 1 to enter
+    # raster mode, plus ESC i M (auto cut) and ESC i d (margin) per label, but
+    # no print-info (ESC i z) or chain/advanced mode (ESC i K), so --chain has
+    # no effect. Without ESC i M they don't cut between labels.
     legacy: bool = False
     lead_mm: float = 2.6
     trail_mm: float = 1.7
@@ -54,7 +56,7 @@ MODELS = {
     0x2062: Model("PT-P750W"),
     0x2060: Model("PT-E550W"),
     0x2061: Model("PT-P700"),
-    0x2041: Model("PT-2730", packbits=False, legacy=True),
+    0x2041: Model("PT-2730", packbits=False, legacy=True, lead_mm=1.1, trail_mm=2.2, min_length_mm=23.3),
 }
 
 # Print head: 128 pins at 180 dpi. Each tape width only uses the middle pins.
@@ -427,7 +429,10 @@ class Printer:
         for n, img in enumerate(images):
             lines = image_to_raster_lines(img, left)
             page = 0 if n == 0 else (2 if n == len(images) - 1 else 1)
-            if not legacy:
+            if legacy:
+                job += ESC + b"iM" + bytes([0x40 if auto_cut else 0x00])
+                job += ESC + b"id" + margin_dots.to_bytes(2, "little")
+            else:
                 job += self._page_setup(status, len(lines), page, margin_dots, auto_cut, chain)
             self._raster(job, lines)
             job += b"\x1a" if n == len(images) - 1 else b"\x0c"
